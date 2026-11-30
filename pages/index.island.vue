@@ -9,7 +9,10 @@ defineProps<{ decks: Deck[] }>();
 		<ul class="grid">
 			<li v-for="d in decks" :key="d.slug">
 				<a :href="`/${d.slug}/`" class="card">
-					<img :src="`/thumbs/${d.slug}.png`" alt="" loading="lazy" :style="{ aspectRatio: d.aspect }" />
+					<picture>
+						<source :srcset="`/thumbs/${d.slug}.webp`" type="image/webp" />
+						<img :src="`/thumbs/${d.slug}.png`" alt="" loading="lazy" :style="{ aspectRatio: d.aspect }" />
+					</picture>
 					<h2>{{ d.title }}</h2>
 					<p class="meta">
 						<time v-if="d.date" :datetime="d.date">{{ formatDate(d.date) }}</time>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
-import type { PDFDocumentProxy } from "pdfjs-dist";
+import type { PDFDocumentLoadingTask, RenderTask } from "pdfjs-dist";
 import workerSrc from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 
 const props = defineProps<{ slug: string; title: string; pages: number; aspect: number }>();
@@ -10,31 +10,70 @@ const stage = ref<HTMLElement>();
 const current = ref(1);
 const rendered = ref(false);
 
-let ready: Promise<PDFDocumentProxy> | undefined;
+type Frame = { key: string; canvas: HTMLCanvasElement };
+
+let loading: PDFDocumentLoadingTask | undefined;
+let rendering: RenderTask | undefined;
+let pending: string | undefined;
 let token = 0;
-let shown: HTMLCanvasElement | null = null;
+let shown: Frame | undefined;
+let previous: Frame | undefined;
+
+function present(el: HTMLElement, frame: Frame) {
+	shown?.canvas.remove();
+	el.prepend(frame.canvas);
+	// Keep one previous frame, up to 16 MiB of canvas pixels.
+	previous = shown && shown.canvas.width * shown.canvas.height <= 4 * 1024 * 1024 ? shown : undefined;
+	shown = frame;
+	rendered.value = true;
+}
 
 async function show(n: number) {
-	current.value = Math.min(Math.max(n, 1), props.pages);
-	if (!ready || !stage.value) return;
-	const my = ++token;
+	const pageNumber = Math.min(Math.max(n, 1), props.pages);
+	current.value = pageNumber;
 	const el = stage.value;
+	if (!loading || !el) return;
+	const width = el.clientWidth;
+	const height = el.clientHeight;
+	const pixelRatio = devicePixelRatio;
+	if (!width || !height) return;
+	const key = `${pageNumber}:${width}:${height}:${pixelRatio}`;
+	if (key === pending) return;
 
-	const page = await (await ready).getPage(current.value);
-	const base = page.getViewport({ scale: 1 });
-	const fitW = Math.min(el.clientWidth, el.clientHeight * (base.width / base.height));
-	const viewport = page.getViewport({ scale: (fitW * devicePixelRatio) / base.width });
-	const canvas = document.createElement("canvas");
-	canvas.width = Math.floor(viewport.width);
-	canvas.height = Math.floor(viewport.height);
-	canvas.style.width = `${Math.floor(fitW)}px`;
-	await page.render({ canvas, viewport }).promise;
+	const my = ++token;
+	rendering?.cancel();
+	rendering = undefined;
+	pending = undefined;
+	if (key === shown?.key) return;
+	if (previous?.key === key) {
+		present(el, previous);
+		return;
+	}
 
-	if (my !== token) return;
-	shown?.remove();
-	el.insertBefore(canvas, el.firstChild);
-	shown = canvas;
-	rendered.value = true;
+	pending = key;
+	try {
+		const pdf = await loading.promise;
+		if (my !== token) return;
+		const page = await pdf.getPage(pageNumber);
+		if (my !== token) return;
+		const base = page.getViewport({ scale: 1 });
+		const fitW = Math.min(width, height * (base.width / base.height));
+		const viewport = page.getViewport({ scale: (fitW * pixelRatio) / base.width });
+		const canvas = document.createElement("canvas");
+		canvas.width = Math.floor(viewport.width);
+		canvas.height = Math.floor(viewport.height);
+		canvas.style.width = `${Math.floor(fitW)}px`;
+		rendering = page.render({ canvas, viewport });
+		await rendering.promise;
+		if (my === token) present(el, { key, canvas });
+	} catch (error) {
+		if (my === token) console.error("PDF rendering failed", error);
+	} finally {
+		if (my === token) {
+			pending = undefined;
+			rendering = undefined;
+		}
+	}
 }
 
 function onStageClick(e: MouseEvent) {
@@ -58,21 +97,27 @@ let resizeTimer: ReturnType<typeof setTimeout> | undefined;
 onMounted(async () => {
 	document.addEventListener("keydown", onKey);
 	const { GlobalWorkerOptions, getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+	const el = stage.value;
+	if (!el) return;
 	GlobalWorkerOptions.workerSrc = workerSrc;
-	ready = getDocument({
+	loading = getDocument({
 		url: `/pdf/${props.slug}.pdf`,
 		cMapUrl: "/pdfjs/cmaps/",
 		cMapPacked: true,
 		standardFontDataUrl: "/pdfjs/standard_fonts/",
-	}).promise;
+	});
+	void show(current.value);
 	observer = new ResizeObserver(() => {
 		clearTimeout(resizeTimer);
 		resizeTimer = setTimeout(() => show(current.value), 120);
 	});
-	observer.observe(stage.value!);
+	observer.observe(el);
 });
 
 onBeforeUnmount(() => {
+	++token;
+	rendering?.cancel();
+	void loading?.destroy();
 	document.removeEventListener("keydown", onKey);
 	observer?.disconnect();
 	clearTimeout(resizeTimer);
@@ -82,7 +127,10 @@ onBeforeUnmount(() => {
 <template>
 	<div ref="root" class="viewer" :style="{ '--aspect': aspect }">
 		<div ref="stage" class="stage" @click="onStageClick">
-			<img class="placeholder" :src="`/thumbs/${slug}.png`" :alt="title" :hidden="rendered" />
+			<picture :hidden="rendered">
+				<source :srcset="`/thumbs/${slug}.webp`" type="image/webp" />
+				<img class="placeholder" :src="`/thumbs/${slug}.png`" :alt="title" fetchpriority="high" />
+			</picture>
 		</div>
 		<div class="controls">
 			<button type="button" aria-label="前へ" @click="show(current - 1)">

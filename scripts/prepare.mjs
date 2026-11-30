@@ -29,7 +29,7 @@ const SLUG_RE = /^[a-z0-9][a-z0-9-_]*$/;
 const exists = (p) => stat(p).then(() => true, () => false);
 const mtime = (p) => stat(p).then((s) => s.mtimeMs, () => 0);
 
-async function renderThumb(doc, dest) {
+async function renderThumb(doc, png, webp) {
 	const page = await doc.getPage(1);
 	const base = page.getViewport({ scale: 1 });
 	const viewport = page.getViewport({ scale: THUMB_WIDTH / base.width });
@@ -38,7 +38,8 @@ async function renderThumb(doc, dest) {
 	ctx.fillStyle = "#fff";
 	ctx.fillRect(0, 0, canvas.width, canvas.height);
 	await page.render({ canvas: null, canvasContext: ctx, viewport }).promise;
-	await writeFile(dest, canvas.toBuffer("image/png"));
+	await writeFile(png, canvas.toBuffer("image/png"));
+	await writeFile(webp, await canvas.encode("webp", 92));
 }
 
 function titleFromSlug(slug) {
@@ -96,7 +97,8 @@ async function main() {
 		const first = (await doc.getPage(1)).getViewport({ scale: 1 });
 
 		const thumb = path.join(thumbOut, `${slug}.png`);
-		if ((await mtime(thumb)) < mtimeMs) await renderThumb(doc, thumb);
+		const webp = path.join(thumbOut, `${slug}.webp`);
+		if (Math.min(await mtime(thumb), await mtime(webp)) < mtimeMs) await renderThumb(doc, thumb, webp);
 
 		const out = path.join(pdfOut, file);
 		if ((await mtime(out)) < mtimeMs) await copyFile(src, out);
@@ -116,7 +118,7 @@ async function main() {
 
 	// decks から消えたスライドの生成物を掃除
 	const live = new Set(decks.map((d) => d.slug));
-	for (const [dir, ext] of [[pdfOut, ".pdf"], [thumbOut, ".png"]]) {
+	for (const [dir, ext] of [[pdfOut, ".pdf"], [thumbOut, ".png"], [thumbOut, ".webp"]]) {
 		for (const f of await readdir(dir)) {
 			if (f.endsWith(ext) && !live.has(f.slice(0, -ext.length))) await rm(path.join(dir, f));
 		}
