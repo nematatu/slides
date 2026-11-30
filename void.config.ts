@@ -28,6 +28,7 @@ export default defineConfig({
 		name: "amatatu-slides",
 		account_id: "b55858b0d5c41b055859b1e758ddf3a2",
 		workers_dev: false,
+		preview_urls: false,
 		routes: [{ pattern: "slides.amatatu.com", custom_domain: true }],
 	},
 });
